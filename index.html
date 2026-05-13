@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ancient Map Explorer - Fast</title>
+    <link href="https://fonts.googleapis.com/css2?family=MedievalSharp&family=Cinzel+Decorative:wght@700&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --paper-bg: #f4e4bc;
+            --ink-color: #2c1b18;
+            --ink-light: #5c4033;
+        }
+
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: var(--paper-bg);
+            background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.1'/%3E%3C/svg%3E");
+            font-family: 'MedievalSharp', cursive;
+            color: var(--ink-color);
+            height: 100vh;
+            user-select: none;
+        }
+
+        canvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 1;
+            cursor: grab;
+        }
+        canvas:active { cursor: grabbing; }
+
+        .ui-layer {
+            position: absolute;
+            z-index: 10; 
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: flex-end;
+        }
+
+        .bottom-bar {
+            width: 100%;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            pointer-events: auto;
+        }
+
+        .control-box {
+            background: rgba(244, 228, 188, 0.95);
+            border: 3px double var(--ink-color);
+            border-radius: 10px;
+            padding: 20px 40px;
+            width: 700px;
+            max-width: 90%;
+            text-align: center;
+            box-shadow: 5px 5px 15px rgba(44, 27, 24, 0.3);
+        }
+
+        h1 {
+            font-family: 'Cinzel Decorative', cursive;
+            color: var(--ink-color);
+            margin: 0 0 15px 0;
+            font-size: 2rem;
+            text-transform: uppercase;
+            letter-spacing: 3px;
+            border-bottom: 2px solid var(--ink-color);
+            display: inline-block;
+            padding-bottom: 5px;
+        }
+
+        .input-group { display: flex; gap: 15px; justify-content: center; }
+
+        input {
+            width: 60%;
+            padding: 12px;
+            border: 2px solid var(--ink-light);
+            background: transparent;
+            color: var(--ink-color);
+            font-family: 'MedievalSharp', cursive;
+            font-size: 1.1rem;
+            outline: none;
+            border-radius: 4px;
+        }
+        input:focus { border-color: var(--ink-color); background: rgba(255,255,255,0.3); }
+
+        button {
+            padding: 12px 30px;
+            border: 2px solid var(--ink-color);
+            background: var(--ink-color);
+            color: var(--paper-bg);
+            font-weight: bold;
+            font-family: 'Cinzel Decorative', cursive;
+            font-size: 1.1rem;
+            cursor: pointer;
+            transition: all 0.2s;
+            border-radius: 4px;
+        }
+        button:hover { background: transparent; color: var(--ink-color); }
+        button:disabled { opacity: 0.5; cursor: wait; }
+
+        .status-msg { margin-top: 10px; font-size: 0.9rem; font-style: italic; color: var(--ink-light); }
+
+        #tooltip {
+            position: absolute;
+            background: var(--paper-bg);
+            border: 2px solid var(--ink-color);
+            color: var(--ink-color);
+            padding: 10px;
+            pointer-events: none;
+            display: none;
+            z-index: 100;
+            font-size: 0.9rem;
+            box-shadow: 3px 3px 0 rgba(0,0,0,0.2);
+            font-family: 'MedievalSharp', cursive;
+        }
+
+        .legend {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: rgba(244, 228, 188, 0.9);
+            border: 2px solid var(--ink-color);
+            padding: 10px;
+            font-size: 0.8rem;
+            pointer-events: none;
+        }
+        .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid black; margin-right: 5px; background: white;}
+    </style>
+</head>
+<body>
+
+<canvas id="gameCanvas"></canvas>
+
+<div class="ui-layer">
+    <div class="legend">
+        <div><span class="dot" style="background:#fff"></span> Discovered Realm</div>
+        <div><span class="dot" style="background:#000"></span> Your Location</div>
+    </div>
+    
+    <div class="bottom-bar">
+        <div class="control-box" id="controlBox">
+            <h1>☠️ Cartographer's Log</h1>
+            <div class="input-group">
+                <input type="text" id="domainInput" placeholder="Enter realm (e.g., google.com)" autocomplete="off">
+                <button id="sailBtn">Explore!</button>
+            </div>
+            <div class="status-msg" id="msgLog">The map awaits...</div>
+        </div>
+    </div>
+</div>
+
+<div id="tooltip"></div>
+
+<script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/9.22.0/firebase-app.js";
+    import { getFirestore, doc, setDoc, onSnapshot, collection } from "https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore.js";
+
+    const firebaseConfig = {
+        apiKey: "AIzaSyBsNMy5_ZVk-uCYKRx1ykz1zNvWs-Z4ZGA",
+        authDomain: "piratemap-4e3da.firebaseapp.com",
+        projectId: "piratemap-4e3da",
+        storageBucket: "piratemap-4e3da.firebasestorage.app",
+        messagingSenderId: "444643700469",
+        appId: "1:444643700469:web:25063aeb318e7193f8dfbc",
+        measurementId: "G-TV3S569YE6"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+
+    let nodes = {};
+    let edges = [];
+    let currentNodeId = null;
+    let camera = { x: 0, y: 0, zoom: 1 };
+    let isDragging = false;
+    let lastMouseX = 0, lastMouseY = 0;
+
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const msgLog = document.getElementById('msgLog');
+    const input = document.getElementById('domainInput');
+    const btn = document.getElementById('sailBtn');
+    const tooltip = document.getElementById('tooltip');
+
+    const CONFIG = { minDist: 140, maxDist: 240, attempts: 30 };
+
+    // БЫСТРАЯ ПРОВЕРКА ФОРМАТА (вместо DNS API)
+    function isValidDomainFormat(domain) {
+        const domainRegex = /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$/;
+        return domainRegex.test(domain);
+    }
+
+    function init() {
+        resize();
+        window.addEventListener('resize', resize);
+        ensureStartNodeInDB();
+        subscribeToMap();
+        setupControls();
+        requestAnimationFrame(loop);
+    }
+
+    async function ensureStartNodeInDB() {
+        const startRef = doc(db, "nodes", "start.base");
+        await setDoc(startRef, { x: 0, y: 0 }, { merge: true });
+    }
+
+    function subscribeToMap() {
+        msgLog.innerText = "Unrolling the ancient scroll...";
+        
+        onSnapshot(collection(db, "nodes"), (snapshot) => {
+            snapshot.docChanges().forEach((change) => {
+                if (change.type === "added" || change.type === "modified") {
+                    const data = change.doc.data();
+                    nodes[change.doc.id] = { 
+                        id: change.doc.id, 
+                        x: data.x, 
+                        y: data.y
+                    };
+                }
+            });
+        });
+
+        onSnapshot(collection(db, "edges"), (snapshot) => {
+            edges = [];
+            snapshot.forEach((doc) => edges.push(doc.data()));
+        });
+        
+        msgLog.innerText = "Map ready for exploration.";
+    }
+
+    async function handleSail() {
+        const rawDomain = input.value.trim().toLowerCase();
+        if (!rawDomain) return;
+        
+        if (currentNodeId === rawDomain) {
+            logMsg("Already here!", "error");
+            shakeUI();
+            input.value = '';
+            return;
+        }
+
+        // БЫСТРАЯ ПРОВЕРКА ФОРМАТА
+        if (!isValidDomainFormat(rawDomain)) {
+            logMsg("❌ Invalid format. Use: name.com", "error");
+            shakeUI();
+            input.value = '';
+            return;
+        }
+
+        setLoading(true);
+        logMsg("Charting new lands...", "info");
+
+        // МГНОВЕННОЕ СОЗДАНИЕ
+        if (nodes[rawDomain]) {
+            if (isConnected(currentNodeId, rawDomain)) {
+                movePlayer(rawDomain);
+                logMsg(`Traveled to ${rawDomain}`, "success");
+            } else {
+                logMsg("Too far! No direct route.", "error");
+                shakeUI();
+            }
+        } else {
+            const newPos = calculateNewPosition(nodes[currentNodeId]);
+            try {
+                await setDoc(doc(db, "nodes", rawDomain), {
+                    x: newPos.x,
+                    y: newPos.y,
+                    discoveredAt: new Date()
+                });
+
+                const edgeId = [currentNodeId, rawDomain].sort().join('_');
+                await setDoc(doc(db, "edges", edgeId), {
+                    from: currentNodeId,
+                    to: rawDomain
+                });
+
+                movePlayer(rawDomain);
+                logMsg(`Discovered ${rawDomain}!`, "win");
+            } catch (e) {
+                console.error("Error:", e);
+                logMsg("Connection error.", "error");
+            }
+        }
+
+        setLoading(false);
+        input.value = '';
+        input.focus();
+    }
+
+    function isConnected(id1, id2) { 
+        return edges.some(e => (e.from === id1 && e.to === id2) || (e.from === id2 && e.to === id1)); 
+    }
+    
+    function calculateNewPosition(parentNode) {
+        const angle = Math.random() * Math.PI * 2;
+        const dist = CONFIG.minDist + Math.random() * (CONFIG.maxDist - CONFIG.minDist);
+        return { 
+            x: parentNode.x + Math.cos(angle) * dist, 
+            y: parentNode.y + Math.sin(angle) * dist 
+        };
+    }
+    
+    function movePlayer(id) { currentNodeId = id; }
+
+    function setupControls() {
+        btn.addEventListener('click', handleSail);
+        input.addEventListener('keypress', e => { if(e.key === 'Enter') handleSail(); });
+        canvas.addEventListener('mousedown', e => { isDragging = true; lastMouseX = e.clientX; lastMouseY = e.clientY; });
+        window.addEventListener('mousemove', e => {
+            if (isDragging) { 
+                camera.x -= (e.clientX - lastMouseX); 
+                camera.y -= (e.clientY - lastMouseY); 
+                lastMouseX = e.clientX; 
+                lastMouseY = e.clientY; 
+            }
+            handleTooltip(e);
+        });
+        window.addEventListener('mouseup', () => isDragging = false);
+        canvas.addEventListener('wheel', e => {
+            e.preventDefault();
+            const zoomFactor = Math.exp(-e.deltaY * 0.001);
+            camera.zoom *= zoomFactor;
+            camera.zoom = Math.max(0.1, Math.min(camera.zoom, 5));
+        }, { passive: false });
+    }
+
+    function handleTooltip(e) {
+        const rect = canvas.getBoundingClientRect();
+        const mx = (e.clientX - rect.left + camera.x) / camera.zoom;
+        const my = (e.clientY - rect.top + camera.y) / camera.zoom;
+        let found = false;
+        for (let id in nodes) {
+            const n = nodes[id];
+            if (Math.hypot(mx - n.x, my - n.y) < 25) {
+                tooltip.style.display = 'block';
+                tooltip.style.left = (e.clientX + 15) + 'px';
+                tooltip.style.top = (e.clientY + 15) + 'px';
+                tooltip.innerHTML = `<strong>${n.id}</strong><br><em>Discovered Realm</em>`;
+                found = true; 
+                break;
+            }
+        }
+        if (!found) tooltip.style.display = 'none';
+    }
+
+    function loop() { draw(); requestAnimationFrame(loop); }
+
+    function draw() {
+        ctx.fillStyle = '#f4e4bc';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        ctx.save();
+        ctx.translate(canvas.width/2 - camera.x, canvas.height/2 - camera.y);
+        ctx.scale(camera.zoom, camera.zoom);
+
+        // Пути (пунктир)
+        ctx.lineWidth = 2;
+        ctx.setLineDash([8, 6]);
+        ctx.lineCap = 'round';
+        
+        edges.forEach(edge => {
+            const n1 = nodes[edge.from];
+            const n2 = nodes[edge.to];
+            if (n1 && n2) {
+                ctx.beginPath(); 
+                ctx.moveTo(n1.x, n1.y); 
+                ctx.lineTo(n2.x, n2.y);
+                ctx.strokeStyle = (edge.from === currentNodeId || edge.to === currentNodeId) ? '#2c1b18' : '#8b7d6b';
+                ctx.stroke();
+            }
+        });
+        ctx.setLineDash([]);
+
+        // Острова
+        Object.values(nodes).forEach(node => {
+            const isCurrent = node.id === currentNodeId;
+            const radius = 25;
+
+            // Внешний круг
+            ctx.beginPath(); 
+            ctx.arc(node.x, node.y, radius + 4, 0, Math.PI*2);
+            ctx.fillStyle = '#f4e4bc';
+            ctx.fill();
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = '#2c1b18';
+            ctx.stroke();
+
+            // Внутренний круг
+            ctx.beginPath(); 
+            ctx.arc(node.x, node.y, radius, 0, Math.PI*2);
+            ctx.fillStyle = '#fff';
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            // Иконка (замок)
+            ctx.strokeStyle = '#2c1b18';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(node.x - 10, node.y + 10);
+            ctx.lineTo(node.x - 10, node.y - 5);
+            ctx.lineTo(node.x - 5, node.y - 10);
+            ctx.lineTo(node.x, node.y - 5);
+            ctx.lineTo(node.x + 5, node.y - 10);
+            ctx.lineTo(node.x + 10, node.y - 5);
+            ctx.lineTo(node.x + 10, node.y + 10);
+            ctx.stroke();
+
+            // Название
+            ctx.fillStyle = '#2c1b18';
+            ctx.font = '12px MedievalSharp';
+            ctx.textAlign = 'center';
+            let label = node.id;
+            if (label.length > 15) label = label.substring(0, 12) + '...';
+            ctx.fillText(label, node.x, node.y + radius + 20);
+            
+            // Метка текущего
+            if (isCurrent) {
+                ctx.beginPath();
+                ctx.arc(node.x, node.y, radius + 8, 0, Math.PI*2);
+                ctx.strokeStyle = '#b8860b';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+        });
+
+        ctx.restore();
+    }
+
+    function setLoading(isLoading) { 
+        btn.disabled = isLoading; 
+        btn.innerText = isLoading ? "Charting..." : "Explore!"; 
+    }
+    
+    function logMsg(text, type) { 
+        msgLog.innerText = text; 
+        msgLog.style.color = type === 'error' ? '#8b0000' : (type === 'win' ? '#006400' : '#2c1b18'); 
+    }
+    
+    function shakeUI() { 
+        const box = document.getElementById('controlBox'); 
+        box.classList.add('shake'); 
+        setTimeout(() => box.classList.remove('shake'), 400); 
+    }
+    
+    function resize() { 
+        canvas.width = window.innerWidth; 
+        canvas.height = window.innerHeight; 
+    }
+
+    init();
+</script>
+</body>
+</html>
