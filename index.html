@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Ancient Map Explorer - Fast</title>
+    <title>Ancient Map Explorer - Fixed</title>
     <link href="https://fonts.googleapis.com/css2?family=MedievalSharp&family=Cinzel+Decorative:wght@700&display=swap" rel="stylesheet">
     <style>
         :root {
@@ -131,6 +131,15 @@
             pointer-events: none;
         }
         .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 1px solid black; margin-right: 5px; background: white;}
+        
+        /* Анимация тряски */
+        @keyframes shake {
+            10%, 90% { transform: translate3d(-1px, 0, 0); }
+            20%, 80% { transform: translate3d(2px, 0, 0); }
+            30%, 50%, 70% { transform: translate3d(-4px, 0, 0); }
+            40%, 60% { transform: translate3d(4px, 0, 0); }
+        }
+        .shake { animation: shake 0.4s cubic-bezier(.36,.07,.19,.97) both; }
     </style>
 </head>
 <body>
@@ -150,7 +159,7 @@
                 <input type="text" id="domainInput" placeholder="Enter realm (e.g., google.com)" autocomplete="off">
                 <button id="sailBtn">Explore!</button>
             </div>
-            <div class="status-msg" id="msgLog">The map awaits...</div>
+            <div class="status-msg" id="msgLog">Initializing map...</div>
         </div>
     </div>
 </div>
@@ -171,8 +180,16 @@
         measurementId: "G-TV3S569YE6"
     };
 
-    const app = initializeApp(firebaseConfig);
-    const db = getFirestore(app);
+    // Инициализация Firebase с обработкой ошибок
+    let db;
+    try {
+        const app = initializeApp(firebaseConfig);
+        db = getFirestore(app);
+        console.log("✅ Firebase initialized successfully");
+    } catch (error) {
+        console.error("❌ Firebase initialization error:", error);
+        document.getElementById('msgLog').innerText = "Error: Firebase not connected";
+    }
 
     let nodes = {};
     let edges = [];
@@ -180,6 +197,7 @@
     let camera = { x: 0, y: 0, zoom: 1 };
     let isDragging = false;
     let lastMouseX = 0, lastMouseY = 0;
+    let isInitialized = false;
 
     const canvas = document.getElementById('gameCanvas');
     const ctx = canvas.getContext('2d');
@@ -190,51 +208,126 @@
 
     const CONFIG = { minDist: 140, maxDist: 240, attempts: 30 };
 
-    // БЫСТРАЯ ПРОВЕРКА ФОРМАТА (вместо DNS API)
+    // Простая проверка формата домена
     function isValidDomainFormat(domain) {
         const domainRegex = /^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z]{2,})+$/;
         return domainRegex.test(domain);
     }
 
-    function init() {
+    // Функция с таймаутом
+    function withTimeout(promise, timeoutMs, errorMessage) {
+        return Promise.race([
+            promise,
+            new Promise((_, reject) => 
+                setTimeout(() => reject(new Error(errorMessage)), timeoutMs)
+            )
+        ]);
+    }
+
+    async function init() {
         resize();
         window.addEventListener('resize', resize);
-        ensureStartNodeInDB();
-        subscribeToMap();
+        
+        if (!db) {
+            logMsg("Error: Database not available", "error");
+            return;
+        }
+
+        try {
+            await ensureStartNodeInDB();
+            await subscribeToMap();
+            isInitialized = true;
+            logMsg("Map ready! Enter a domain to explore.", "success");
+        } catch (error) {
+            console.error("Init error:", error);
+            logMsg("Warning: Some features may be limited", "error");
+            isInitialized = true; // Разрешаем работать даже с ошибками
+        }
+        
         setupControls();
         requestAnimationFrame(loop);
     }
 
     async function ensureStartNodeInDB() {
-        const startRef = doc(db, "nodes", "start.base");
-        await setDoc(startRef, { x: 0, y: 0 }, { merge: true });
+        if (!db) throw new Error("No database");
+        
+        try {
+            const startRef = doc(db, "nodes", "start.base");
+            await withTimeout(
+                setDoc(startRef, { x: 0, y: 0 }, { merge: true }),
+                5000,
+                "Start node timeout"
+            );
+            console.log("✅ Start node created");
+        } catch (error) {
+            console.warn("⚠️ Could not create start node:", error.message);
+            // Создаем локально
+            nodes["start.base"] = { id: "start.base", x: 0, y: 0 };
+        }
     }
 
-    function subscribeToMap() {
-        msgLog.innerText = "Unrolling the ancient scroll...";
+    async function subscribeToMap() {
+        if (!db) throw new Error("No database");
         
-        onSnapshot(collection(db, "nodes"), (snapshot) => {
-            snapshot.docChanges().forEach((change) => {
-                if (change.type === "added" || change.type === "modified") {
-                    const data = change.doc.data();
-                    nodes[change.doc.id] = { 
-                        id: change.doc.id, 
-                        x: data.x, 
-                        y: data.y
-                    };
-                }
-            });
-        });
+        return new Promise((resolve, reject) => {
+            try {
+                const timeout = setTimeout(() => {
+                    console.warn("⚠️ Subscription timeout, continuing anyway");
+                    resolve();
+                }, 5000);
 
-        onSnapshot(collection(db, "edges"), (snapshot) => {
-            edges = [];
-            snapshot.forEach((doc) => edges.push(doc.data()));
+                // Подписка на узлы
+                const nodesCollection = collection(db, "nodes");
+                onSnapshot(nodesCollection, (snapshot) => {
+                    clearTimeout(timeout);
+                    snapshot.docChanges().forEach((change) => {
+                        if (change.type === "added" || change.type === "modified") {
+                            const data = change.doc.data();
+                            nodes[change.doc.id] = { 
+                                id: change.doc.id, 
+                                x: data.x || 0, 
+                                y: data.y || 0
+                            };
+                        }
+                    });
+                    console.log(`📍 Synced ${snapshot.size} nodes`);
+                }, (error) => {
+                    console.warn("⚠️ Nodes subscription error:", error);
+                    resolve();
+                });
+
+                // Подписка на связи
+                const edgesCollection = collection(db, "edges");
+                onSnapshot(edgesCollection, (snapshot) => {
+                    edges = [];
+                    snapshot.forEach((doc) => {
+                        const data = doc.data();
+                        edges.push({
+                            from: data.from,
+                            to: data.to
+                        });
+                    });
+                    console.log(`🔗 Synced ${edges.length} edges`);
+                }, (error) => {
+                    console.warn("⚠️ Edges subscription error:", error);
+                });
+
+                // Ждем немного для первой синхронизации
+                setTimeout(resolve, 1000);
+                
+            } catch (error) {
+                console.error("Subscription error:", error);
+                reject(error);
+            }
         });
-        
-        msgLog.innerText = "Map ready for exploration.";
     }
 
     async function handleSail() {
+        if (!isInitialized) {
+            logMsg("Map is still loading...", "error");
+            return;
+        }
+
         const rawDomain = input.value.trim().toLowerCase();
         if (!rawDomain) return;
         
@@ -245,7 +338,7 @@
             return;
         }
 
-        // БЫСТРАЯ ПРОВЕРКА ФОРМАТА
+        // Проверка формата
         if (!isValidDomainFormat(rawDomain)) {
             logMsg("❌ Invalid format. Use: name.com", "error");
             shakeUI();
@@ -256,35 +349,62 @@
         setLoading(true);
         logMsg("Charting new lands...", "info");
 
-        // МГНОВЕННОЕ СОЗДАНИЕ
-        if (nodes[rawDomain]) {
-            if (isConnected(currentNodeId, rawDomain)) {
-                movePlayer(rawDomain);
-                logMsg(`Traveled to ${rawDomain}`, "success");
+        try {
+            // Проверяем, существует ли уже
+            if (nodes[rawDomain]) {
+                if (isConnected(currentNodeId, rawDomain)) {
+                    movePlayer(rawDomain);
+                    logMsg(`Traveled to ${rawDomain}`, "success");
+                } else {
+                    logMsg("Too far! No direct route.", "error");
+                    shakeUI();
+                }
             } else {
-                logMsg("Too far! No direct route.", "error");
-                shakeUI();
-            }
-        } else {
-            const newPos = calculateNewPosition(nodes[currentNodeId]);
-            try {
-                await setDoc(doc(db, "nodes", rawDomain), {
-                    x: newPos.x,
-                    y: newPos.y,
-                    discoveredAt: new Date()
-                });
+                // Создаем новый остров
+                const current = nodes[currentNodeId];
+                if (!current) {
+                    throw new Error("Current node not found");
+                }
 
-                const edgeId = [currentNodeId, rawDomain].sort().join('_');
-                await setDoc(doc(db, "edges", edgeId), {
-                    from: currentNodeId,
-                    to: rawDomain
-                });
+                const newPos = calculateNewPosition(current);
+                
+                // Сохраняем с таймаутом
+                await withTimeout(
+                    (async () => {
+                        await setDoc(doc(db, "nodes", rawDomain), {
+                            x: newPos.x,
+                            y: newPos.y,
+                            discoveredAt: new Date()
+                        });
+
+                        const edgeId = [currentNodeId, rawDomain].sort().join('_');
+                        await setDoc(doc(db, "edges", edgeId), {
+                            from: currentNodeId,
+                            to: rawDomain
+                        });
+                    })(),
+                    5000,
+                    "Save timeout"
+                );
 
                 movePlayer(rawDomain);
                 logMsg(`Discovered ${rawDomain}!`, "win");
-            } catch (e) {
-                console.error("Error:", e);
-                logMsg("Connection error.", "error");
+            }
+        } catch (error) {
+            console.error("Error:", error);
+            logMsg("⚠️ Offline mode: Local discovery", "error");
+            
+            // ОФФЛАЙН РЕЖИМ - создаем локально
+            if (!nodes[rawDomain] && nodes[currentNodeId]) {
+                const newPos = calculateNewPosition(nodes[currentNodeId]);
+                nodes[rawDomain] = {
+                    id: rawDomain,
+                    x: newPos.x,
+                    y: newPos.y
+                };
+                edges.push({ from: currentNodeId, to: rawDomain });
+                movePlayer(rawDomain);
+                logMsg(`${rawDomain} (local)`, "win");
             }
         }
 
@@ -440,7 +560,10 @@
     
     function logMsg(text, type) { 
         msgLog.innerText = text; 
-        msgLog.style.color = type === 'error' ? '#8b0000' : (type === 'win' ? '#006400' : '#2c1b18'); 
+        if (type === 'error') msgLog.style.color = '#8b0000';
+        else if (type === 'success') msgLog.style.color = '#006400';
+        else if (type === 'win') msgLog.style.color = '#b8860b';
+        else msgLog.style.color = '#2c1b18';
     }
     
     function shakeUI() { 
@@ -454,6 +577,7 @@
         canvas.height = window.innerHeight; 
     }
 
+    // Запуск
     init();
 </script>
 </body>
